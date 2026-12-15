@@ -6,9 +6,9 @@ version: 0.3.0+3
 # قيود SDK وإعدادات Gradle (AGP 8.11.1 / Kotlin 2.2.20 / Gradle 8.14.3 / Java 17)
 # مأخوذة من مشروع diploma_assistant الذي بُني فعليًا عندك عبر GitHub Actions.
 #
-# المرحلة 2: أُضيفت qr_flutter فقط (رمز QR). لم يُتحقق من توافقها هنا (لا شبكة)؛
-# يتحقق منها `flutter pub get` في CI. حزم المراحل اللاحقة (flutter_webrtc ...)
-# تُضاف بعد التحقق من توافقها.
+# المرحلة 3 (التقاط الشاشة) لا تضيف أي حزمة: MediaProjection وخدمة أمامية
+# في Kotlin، وإطارات JPEG عبر EventChannel. qr_flutter من المرحلة 2 فقط.
+# حزم المراحل اللاحقة (flutter_webrtc ...) تُضاف بعد التحقق من توافقها.
 environment:
   sdk: ">=3.6.0 <4.0.0"
 

@@ -12,9 +12,15 @@
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation" />
-    <!-- المرحلة 3: التقاط الشاشة عبر خدمة أمامية من نوع mediaProjection -->
+    <!-- المرحلة 3: التقاط الشاشة عبر خدمة أمامية من نوع mediaProjection.
+         إذن الالتقاط نفسه يمنحه المستخدم من حوار النظام كل جلسة،
+         ولا توجد صلاحية Manifest له. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- لإظهار إشعار البث في درج الإشعارات (Android 13+). لا يُطلب
+         قسرًا؛ مؤشر الالتقاط في شريط الحالة يظهر من النظام دائمًا. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:label="الشريف كاست"
         android:name="${applicationName}"
@@ -37,7 +43,7 @@
             </intent-filter>
         </activity>
         <service
-            android:name=".CaptureService"
+            android:name=".ScreenCaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
         <meta-data

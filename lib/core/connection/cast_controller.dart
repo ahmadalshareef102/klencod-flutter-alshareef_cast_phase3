@@ -3,57 +3,64 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 
+import '../capture/capture_frame.dart';
 import '../models/cast_state.dart';
 import '../platform/native_bridge.dart';
 import '../signaling/signaling_server.dart';
 import 'address_picker.dart';
 
-/// منسّق الجلسة: صلاحيات ← نقطة اتصال ← اكتشاف IP ← خادم الإشارة.
+/// منسّق الجلسة: صلاحيات ← نقطة اتصال ← اكتشاف IP ← خادم الإشارة
+/// ← إذن التقاط الشاشة (المرحلة 3) ← إطارات JPEG إلى الخادم.
 class CastController extends ChangeNotifier {
-  CastController({NativeBridge? bridge}) : _bridge = bridge ?? NativeBridge();
+  CastController({NativeBridge? bridge}) : _bridge = bridge ?? NativeBridge() {
+    _bridge.onCaptureStopped = _onCaptureStopped;
+  }
 
   final NativeBridge _bridge;
   SignalingServer? _server;
+  StreamSubscription<CaptureFrame>? _frameSub;
   bool _disposed = false;
+  bool _stopping = false;
 
   CastPhase _phase = CastPhase.idle;
   HotspotState _hotspot = HotspotState.off;
+  CaptureState _capture = CaptureState.off;
+  CaptureInfo _captureInfo = const CaptureInfo();
   ConnectionInfo _info = const ConnectionInfo();
+  QualityPreset _quality = QualityPreset.auto;
   String? _message;
 
-  // ---- التقاط الشاشة (المرحلة 3)
-  CaptureStatus _capture = CaptureStatus.off;
-  CaptureStats _stats = const CaptureStats(active: false);
+  // قياس FPS من وصول الإطارات الفعلي إلى Dart.
+  DateTime? _fpsWindowStart;
+  int _fpsWindowFrames = 0;
   double _fps = 0;
-  Timer? _statsTimer;
-  int _lastFrames = 0;
-  DateTime? _lastStatsAt;
-
-  CaptureStatus get capture => _capture;
-  CaptureStats get captureStats => _stats;
-
-  /// إطارات في الثانية كما قيست من عدّاد الإطارات (قد تكون 0 والشاشة ساكنة).
-  double get captureFps => _fps;
-
-  bool get canCapture =>
-      (_phase == CastPhase.waitingForReceiver ||
-          _phase == CastPhase.receiverConnected) &&
-      (_capture == CaptureStatus.off || _capture == CaptureStatus.failed);
-  bool get isCapturing =>
-      _capture == CaptureStatus.on || _capture == CaptureStatus.starting;
+  DateTime? _lastCaptureUiUpdate;
 
   CastPhase get phase => _phase;
   HotspotState get hotspot => _hotspot;
+  CaptureState get capture => _capture;
+  CaptureInfo get captureInfo => _captureInfo;
   ConnectionInfo get info => _info;
 
   /// رسالة توضيحية للمستخدم (سبب فشل أو تنبيه). null إن لم توجد.
   String? get message => _message;
 
   bool get isActive => _phase != CastPhase.idle;
-  bool get canStart =>
-      _phase == CastPhase.idle || _phase == CastPhase.error;
+  bool get canStart => _phase == CastPhase.idle || _phase == CastPhase.error;
 
-  Future<void> start({bool manualHotspot = false}) async {
+  /// الجلسة تعمل لكن الالتقاط متوقف/مرفوض: يمكن إعادة طلب الإذن
+  /// دون قطع الاتصال بالكمبيوتر.
+  bool get canRetryCapture =>
+      isActive &&
+      _phase != CastPhase.preparing &&
+      (_capture == CaptureState.off ||
+          _capture == CaptureState.denied ||
+          _capture == CaptureState.failed);
+
+  Future<void> start({
+    bool manualHotspot = false,
+    QualityPreset quality = QualityPreset.auto,
+  }) async {
     if (!canStart) return;
     if (!Platform.isAndroid) {
       _update(
@@ -62,9 +69,12 @@ class CastController extends ChangeNotifier {
       );
       return;
     }
+    _quality = quality;
     _update(
       phase: CastPhase.preparing,
       hotspot: HotspotState.starting,
+      capture: CaptureState.off,
+      captureInfo: const CaptureInfo(),
       info: const ConnectionInfo(),
       message: null,
     );
@@ -82,7 +92,8 @@ class CastController extends ChangeNotifier {
           _update(
             phase: CastPhase.error,
             hotspot: HotspotState.off,
-            message: 'لم تُمنح صلاحية الشبكة المحلية. امنحها من إعدادات التطبيق ثم أعد المحاولة.',
+            message:
+                'لم تُمنح صلاحية الشبكة المحلية. امنحها من إعدادات التطبيق ثم أعد المحاولة.',
           );
           return;
         }
@@ -109,6 +120,7 @@ class CastController extends ChangeNotifier {
         _update(
           phase: CastPhase.error,
           hotspot: hotspotOn ? HotspotState.off : _hotspot,
+          capture: CaptureState.off,
           info: const ConnectionInfo(),
           message: note ??
               'لم يُعثر على عنوان شبكة محلي. تأكد من اتصال الهاتف بشبكة أو تشغيل نقطة اتصال.',
@@ -122,8 +134,6 @@ class CastController extends ChangeNotifier {
         token: token,
         pin: pin,
         onReceiverStateChanged: _onReceiverState,
-        snapshotProvider: () async =>
-            _capture == CaptureStatus.on ? _bridge.captureSnapshot() : null,
       );
       final port = await server.start();
       _server = server;
@@ -140,15 +150,128 @@ class CastController extends ChangeNotifier {
         ),
         message: note,
       );
+
+      // إذن الشاشة بعد قيام الخادم: إن رفضه المستخدم تبقى الجلسة
+      // قائمة ويمكنه إعادة الطلب دون إعادة الاقتران.
+      await _startCapture();
     } catch (e) {
       await _teardown();
       _update(
         phase: CastPhase.error,
         hotspot: HotspotState.off,
+        capture: CaptureState.off,
         info: const ConnectionInfo(),
         message: 'حدث خطأ أثناء بدء الجلسة: $e',
       );
     }
+  }
+
+  /// إعادة طلب إذن التقاط الشاشة أثناء جلسة قائمة.
+  Future<void> retryCapture() async {
+    if (!canRetryCapture) return;
+    await _startCapture();
+  }
+
+  Future<void> _startCapture() async {
+    if (_capture == CaptureState.on || _capture == CaptureState.requesting) {
+      return;
+    }
+    _update(capture: CaptureState.requesting);
+    _frameSub ??= _bridge.frames.listen(
+      _onFrame,
+      onError: (Object _) {},
+    );
+    try {
+      final r =
+          await _bridge.startCapture(maxShortSide: _quality.captureShortSide);
+      if (_disposed || !isActive) {
+        // أوقف المستخدم الجلسة أثناء حوار الإذن.
+        try {
+          await _bridge.stopCapture();
+        } catch (_) {}
+        return;
+      }
+      if (r.ok) {
+        _update(
+          capture: CaptureState.on,
+          phase: _phase == CastPhase.receiverConnected
+              ? CastPhase.streaming
+              : _phase,
+        );
+        await _applyCaptureFps();
+      } else if (r.denied) {
+        _update(
+          capture: CaptureState.denied,
+          message: 'لم يُمنح إذن التقاط الشاشة، فلن تصل صورة إلى الكمبيوتر. '
+              'اضغط «إعادة طلب إذن الشاشة» ووافق على حوار النظام.',
+        );
+      } else {
+        _update(
+          capture: CaptureState.failed,
+          message: r.message ?? 'تعذر بدء التقاط الشاشة.',
+        );
+      }
+    } catch (e) {
+      if (_disposed || !isActive) return;
+      _update(
+        capture: CaptureState.failed,
+        message: 'تعذر بدء التقاط الشاشة: $e',
+      );
+    }
+  }
+
+  void _onFrame(CaptureFrame f) {
+    _server?.addFrame(f);
+
+    final now = DateTime.now();
+    _fpsWindowStart ??= now;
+    _fpsWindowFrames++;
+    final elapsedMs = now.difference(_fpsWindowStart!).inMilliseconds;
+    if (elapsedMs >= 1000) {
+      _fps = _fpsWindowFrames * 1000 / elapsedMs;
+      _fpsWindowStart = now;
+      _fpsWindowFrames = 0;
+    }
+
+    final last = _lastCaptureUiUpdate;
+    if (last == null || now.difference(last).inMilliseconds >= 500) {
+      _lastCaptureUiUpdate = now;
+      _update(
+        capture:
+            _capture == CaptureState.requesting ? CaptureState.on : _capture,
+        captureInfo: CaptureInfo(
+          width: f.width,
+          height: f.height,
+          frameCount: f.sequence,
+          fps: _fps,
+        ),
+        phase: _phase == CastPhase.receiverConnected
+            ? CastPhase.streaming
+            : _phase,
+      );
+    }
+  }
+
+  /// معدل الإطارات: 3 بانتظار الكمبيوتر (إثبات حياة وتوفير بطارية)،
+  /// و12 أثناء المشاهدة. WebRTC في المرحلة 4 يرفع هذا كثيرًا.
+  Future<void> _applyCaptureFps() async {
+    final watching =
+        _phase == CastPhase.receiverConnected || _phase == CastPhase.streaming;
+    try {
+      await _bridge.setCaptureFps(watching ? 12 : 3);
+    } catch (_) {}
+  }
+
+  void _onCaptureStopped(String? reason) {
+    if (_stopping || _disposed || !isActive) return;
+    if (_capture == CaptureState.off) return;
+    _update(
+      capture: CaptureState.off,
+      phase:
+          _phase == CastPhase.streaming ? CastPhase.receiverConnected : _phase,
+      message: reason ??
+          'أوقف النظام التقاط الشاشة. اضغط «إعادة طلب إذن الشاشة» للمتابعة.',
+    );
   }
 
   /// يفتح قائمة المشاركة في أندرويد ببيانات الاتصال الحالية.
@@ -160,101 +283,18 @@ class CastController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// يطلب إذن التقاط الشاشة ثم يبدأ الخدمة الأمامية ويراقب الإحصاءات.
-  Future<void> startCapture() async {
-    if (!canCapture) return;
-    _update(captureStatus: CaptureStatus.starting, message: null);
-    try {
-      final granted = await _bridge.requestCapture();
-      if (!granted) {
-        _update(
-          captureStatus: CaptureStatus.failed,
-          message: 'لم تُمنح صلاحية التقاط الشاشة.',
-        );
-        return;
-      }
-      // الخدمة تبدأ بشكل غير متزامن؛ ننتظر حتى 4 ثوانٍ لتأكيد التشغيل الفعلي.
-      CaptureStats s = const CaptureStats(active: false);
-      for (var i = 0; i < 20; i++) {
-        s = await _bridge.captureStats();
-        if (s.active || s.error != null) break;
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-      }
-      if (!s.active) {
-        await _bridge.stopCapture();
-        _update(
-          captureStatus: CaptureStatus.failed,
-          message: s.error != null
-              ? 'تعذر بدء التقاط الشاشة: ${s.error}'
-              : 'لم تبدأ خدمة الالتقاط خلال المهلة.',
-        );
-        return;
-      }
-      _stats = s;
-      _fps = 0;
-      _lastFrames = s.frames;
-      _lastStatsAt = DateTime.now();
-      _update(captureStatus: CaptureStatus.on, message: null);
-      _statsTimer?.cancel();
-      _statsTimer =
-          Timer.periodic(const Duration(seconds: 1), (_) => _pollStats());
-    } catch (e) {
-      _update(
-        captureStatus: CaptureStatus.failed,
-        message: 'تعذر بدء التقاط الشاشة: $e',
-      );
-    }
-  }
-
-  Future<void> stopCapture() async {
-    _statsTimer?.cancel();
-    _statsTimer = null;
-    try {
-      await _bridge.stopCapture();
-    } catch (_) {}
-    _fps = 0;
-    _stats = const CaptureStats(active: false);
-    _update(captureStatus: CaptureStatus.off);
-  }
-
-  Future<void> _pollStats() async {
-    if (_capture != CaptureStatus.on) return;
-    try {
-      final s = await _bridge.captureStats();
-      final now = DateTime.now();
-      final dt = _lastStatsAt == null
-          ? 1.0
-          : now.difference(_lastStatsAt!).inMilliseconds / 1000.0;
-      if (dt > 0) _fps = (s.frames - _lastFrames) / dt;
-      _lastFrames = s.frames;
-      _lastStatsAt = now;
-      _stats = s;
-      if (!s.active) {
-        // أوقفه المستخدم من شريط النظام أو أنهاه أندرويد.
-        _statsTimer?.cancel();
-        _statsTimer = null;
-        _fps = 0;
-        _update(
-          captureStatus: CaptureStatus.off,
-          message: s.stoppedBySystem
-              ? 'توقف التقاط الشاشة (أوقفه المستخدم أو النظام).'
-              : (s.error ?? 'توقف التقاط الشاشة.'),
-        );
-      } else {
-        notifyListeners();
-      }
-    } catch (_) {}
-  }
-
   Future<void> stop() async {
+    _stopping = true;
     await _teardown();
     _update(
       phase: CastPhase.idle,
       hotspot: HotspotState.off,
+      capture: CaptureState.off,
+      captureInfo: const CaptureInfo(),
       info: const ConnectionInfo(),
-      captureStatus: CaptureStatus.off,
       message: null,
     );
+    _stopping = false;
   }
 
   Future<LocalAddress?> _discoverAddress() async {
@@ -268,17 +308,29 @@ class CastController extends ChangeNotifier {
   }
 
   void _onReceiverState(bool connected) {
-    if (_phase == CastPhase.waitingForReceiver && connected) {
-      _update(phase: CastPhase.receiverConnected);
-    } else if (_phase == CastPhase.receiverConnected && !connected) {
+    if (connected &&
+        (_phase == CastPhase.waitingForReceiver ||
+            _phase == CastPhase.receiverConnected)) {
+      _update(
+        phase: _capture == CaptureState.on
+            ? CastPhase.streaming
+            : CastPhase.receiverConnected,
+      );
+      unawaited(_applyCaptureFps());
+    } else if (!connected &&
+        (_phase == CastPhase.receiverConnected ||
+            _phase == CastPhase.streaming)) {
       _update(phase: CastPhase.waitingForReceiver);
+      unawaited(_applyCaptureFps());
     }
   }
 
   Future<void> _teardown() async {
-    _statsTimer?.cancel();
-    _statsTimer = null;
-    _fps = 0;
+    final sub = _frameSub;
+    _frameSub = null;
+    try {
+      await sub?.cancel();
+    } catch (_) {}
     try {
       await _bridge.stopCapture();
     } catch (_) {}
@@ -295,14 +347,16 @@ class CastController extends ChangeNotifier {
   void _update({
     CastPhase? phase,
     HotspotState? hotspot,
+    CaptureState? capture,
+    CaptureInfo? captureInfo,
     ConnectionInfo? info,
-    CaptureStatus? captureStatus,
     Object? message = _keep,
   }) {
     if (_disposed) return;
-    if (captureStatus != null) _capture = captureStatus;
     if (phase != null) _phase = phase;
     if (hotspot != null) _hotspot = hotspot;
+    if (capture != null) _capture = capture;
+    if (captureInfo != null) _captureInfo = captureInfo;
     if (info != null) _info = info;
     if (!identical(message, _keep)) _message = message as String?;
     notifyListeners();

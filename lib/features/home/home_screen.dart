@@ -56,6 +56,7 @@ class HomeScreen extends StatelessWidget {
                               ? () {
                                   cast.start(
                                     manualHotspot: settings.manualHotspot,
+                                    quality: settings.quality,
                                   );
                                 }
                               : null,
@@ -96,6 +97,17 @@ class HomeScreen extends StatelessWidget {
                           value: _captureLabel(cast),
                           color: _captureColor(cast.capture),
                         ),
+                        if (cast.canRetryCapture) ...[
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: cast.retryCapture,
+                            icon: const Icon(Icons.screen_share_rounded),
+                            label: const Text('إعادة طلب إذن الشاشة'),
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size.fromHeight(52),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 12),
                         StatusTile(
                           icon: Icons.high_quality_rounded,
@@ -104,28 +116,8 @@ class HomeScreen extends StatelessWidget {
                           color: AppColors.electricGlow,
                         ),
                         const SizedBox(height: 12),
-                        ConnectionInfoCard(info: cast.info, onShare: cast.shareInfo),
-                        const SizedBox(height: 16),
-                        if (cast.isCapturing)
-                          OutlinedButton.icon(
-                            onPressed: cast.capture == CaptureStatus.starting
-                                ? null
-                                : cast.stopCapture,
-                            icon: const Icon(Icons.videocam_off_rounded),
-                            label: const Text('إيقاف التقاط الشاشة'),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size.fromHeight(52),
-                            ),
-                          )
-                        else
-                          FilledButton.icon(
-                            onPressed: cast.canCapture ? cast.startCapture : null,
-                            icon: const Icon(Icons.videocam_rounded),
-                            label: const Text('بدء التقاط الشاشة'),
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size.fromHeight(52),
-                            ),
-                          ),
+                        ConnectionInfoCard(
+                            info: cast.info, onShare: cast.shareInfo),
                         const SizedBox(height: 24),
                         OutlinedButton.icon(
                           onPressed: cast.isActive ? cast.stop : null,
@@ -159,7 +151,7 @@ class HomeScreen extends StatelessWidget {
         CastPhase.preparing => 'جارٍ التجهيز…',
         CastPhase.waitingForReceiver => 'بانتظار الكمبيوتر',
         CastPhase.receiverConnected => 'الكمبيوتر متصل',
-        CastPhase.streaming => 'البث يعمل',
+        CastPhase.streaming => 'البث يعمل على الكمبيوتر',
         CastPhase.error => 'حدث خطأ',
       };
 
@@ -172,20 +164,26 @@ class HomeScreen extends StatelessWidget {
         CastPhase.error => AppColors.danger,
       };
 
-  static String _captureLabel(CastController c) => switch (c.capture) {
-        CaptureStatus.off => 'متوقف',
-        CaptureStatus.starting => 'بانتظار الإذن…',
-        CaptureStatus.on =>
-          '${c.captureStats.width}×${c.captureStats.height} · '
-              '${c.captureFps.toStringAsFixed(0)} إطار/ث',
-        CaptureStatus.failed => 'تعذر البدء',
-      };
+  static String _captureLabel(CastController cast) {
+    final info = cast.captureInfo;
+    return switch (cast.capture) {
+      CaptureState.off => 'متوقف',
+      CaptureState.requesting => 'بانتظار إذن النظام…',
+      CaptureState.on => info.hasFrame
+          ? 'يعمل · ${info.resolutionLabel}'
+              '${info.fps > 0 ? ' · ${info.fps.toStringAsFixed(0)} إطار/ث' : ''}'
+          : 'يعمل · بانتظار أول إطار',
+      CaptureState.denied => 'رُفض الإذن',
+      CaptureState.failed => 'تعذر الالتقاط',
+    };
+  }
 
-  static Color _captureColor(CaptureStatus s) => switch (s) {
-        CaptureStatus.off => AppColors.textMuted,
-        CaptureStatus.starting => AppColors.warning,
-        CaptureStatus.on => AppColors.success,
-        CaptureStatus.failed => AppColors.danger,
+  static Color _captureColor(CaptureState s) => switch (s) {
+        CaptureState.off => AppColors.textMuted,
+        CaptureState.requesting => AppColors.warning,
+        CaptureState.on => AppColors.success,
+        CaptureState.denied => AppColors.danger,
+        CaptureState.failed => AppColors.danger,
       };
 
   static String _hotspotLabel(HotspotState s) => switch (s) {

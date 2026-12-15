@@ -4,7 +4,7 @@ enum CastPhase {
   preparing, // صلاحيات + نقطة اتصال + خادم
   waitingForReceiver, // الخادم يعمل، بانتظار الكمبيوتر
   receiverConnected, // الكمبيوتر وصل فعليًا إلى الخادم (طلب موثّق)
-  streaming, // المرحلة 4
+  streaming, // التقاط الشاشة يعمل والكمبيوتر متصل (المرحلة 3)
   error,
 }
 
@@ -16,15 +16,38 @@ enum HotspotState {
   failed, // رفض النظام أو فشل لسبب آخر (الرسالة في المتحكم)
 }
 
-/// حالة التقاط الشاشة (المرحلة 3). منفصلة عن [CastPhase] لأنها تعمل فوق الجلسة.
-enum CaptureStatus {
+/// حالة التقاط الشاشة (المرحلة 3، MediaProjection).
+enum CaptureState {
   off,
-  starting,
+  requesting, // بانتظار موافقة المستخدم على حوار النظام
   on,
-  failed,
+  denied, // رفض المستخدم حوار النظام
+  failed, // فشل تقني (الرسالة في المتحكم)
 }
 
-/// خيارات جودة البث. التطبيق الفعلي للجودة يتم في المرحلتين 4 و8.
+/// أرقام التقاط حقيقية من آخر إطار وصل فعلًا. لا قيم وهمية.
+class CaptureInfo {
+  const CaptureInfo({
+    this.width,
+    this.height,
+    this.frameCount = 0,
+    this.fps = 0,
+  });
+
+  final int? width;
+  final int? height;
+  final int frameCount;
+
+  /// إطارات في الثانية مقاسة في Dart من وصول الإطارات الفعلي.
+  final double fps;
+
+  bool get hasFrame => width != null && height != null && frameCount > 0;
+
+  String get resolutionLabel => hasFrame ? '$width×$height' : '—';
+}
+
+/// خيارات جودة البث. في المرحلة 3 تحدد دقة التقاط الشاشة،
+/// وفي المرحلتين 4 و8 تحدد ترميز WebRTC والتكيّف.
 enum QualityPreset {
   auto('تلقائي'),
   p480('480p'),
@@ -33,6 +56,16 @@ enum QualityPreset {
 
   const QualityPreset(this.label);
   final String label;
+
+  /// طول الضلع الأقصر المستهدف عند الالتقاط. «تلقائي» = 720 في المرحلة 3
+  /// (توازن بين الوضوح وحجم إطارات JPEG)، ويصبح تكيّفيًا في المرحلة 8.
+  /// لا تُكبَّر الشاشة أبدًا فوق دقتها الأصلية.
+  int get captureShortSide => switch (this) {
+        QualityPreset.auto => 720,
+        QualityPreset.p480 => 480,
+        QualityPreset.p720 => 720,
+        QualityPreset.p1080 => 1080,
+      };
 }
 
 /// معلومات الاتصال الحقيقية. كل الحقول null حتى تكتشفها الجلسة؛

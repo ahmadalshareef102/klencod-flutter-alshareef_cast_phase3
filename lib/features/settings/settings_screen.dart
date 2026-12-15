@@ -22,8 +22,8 @@ class SettingsScreen extends StatelessWidget {
               Text('جودة البث', style: text.titleMedium),
               const SizedBox(height: 6),
               Text(
-                'يُطبَّق الاختيار عند تنفيذ البث (المرحلتان 4 و8). '
-                'الوضع التلقائي يعتمد على إحصاءات WebRTC الفعلية.',
+                'يحدد دقة التقاط الشاشة عند بدء البث (التلقائي = 720p '
+                'في هذه المرحلة). تغييره أثناء البث يسري من الجلسة التالية.',
                 style: text.bodyMedium,
               ),
               const SizedBox(height: 14),

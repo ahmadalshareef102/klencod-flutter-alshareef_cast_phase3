@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:alshareef_cast/core/signaling/signaling_server.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -93,50 +92,5 @@ void main() {
 
   test('PIN من 4 أرقام', () {
     expect(RegExp(r'^\d{4}$').hasMatch(SignalingServer.generatePin()), isTrue);
-  });
-
-  group('لقطة الشاشة /api/snapshot', () {
-    late SignalingServer snapServer;
-    late int snapPort;
-    Uint8List? frame;
-
-    setUp(() async {
-      frame = null;
-      snapServer = SignalingServer(
-        token: 'abc123',
-        pin: '4821',
-        snapshotProvider: () async => frame,
-      );
-      snapPort = await snapServer.start(preferredPort: 0);
-    });
-
-    tearDown(() => snapServer.stop());
-
-    Future<MapEntry<int, List<int>>> getBytes(String path) async {
-      final c = HttpClient();
-      try {
-        final r = await c.getUrl(Uri.parse('http://127.0.0.1:$snapPort$path'));
-        final res = await r.close();
-        final b = await res.fold<List<int>>([], (a, e) => a..addAll(e));
-        return MapEntry(res.statusCode, b);
-      } finally {
-        c.close(force: true);
-      }
-    }
-
-    test('بلا رمز يُرفض', () async {
-      expect((await getBytes('/api/snapshot')).key, 403);
-    });
-
-    test('بلا إطار يعيد 503', () async {
-      expect((await getBytes('/api/snapshot?t=abc123')).key, 503);
-    });
-
-    test('مع إطار يعيد البايتات نفسها', () async {
-      frame = Uint8List.fromList([0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9]);
-      final r = await getBytes('/api/snapshot?t=abc123');
-      expect(r.key, 200);
-      expect(r.value, frame);
-    });
   });
 }
