@@ -1,0 +1,40 @@
+name: alshareef_cast
+description: الشريف كاست - بث شاشة Android لاسلكيًا إلى الكمبيوتر دون إنترنت.
+publish_to: "none"
+version: 0.3.0+3
+
+# قيود SDK وإعدادات Gradle (AGP 8.11.1 / Kotlin 2.2.20 / Gradle 8.14.3 / Java 17)
+# مأخوذة من مشروع diploma_assistant الذي بُني فعليًا عندك عبر GitHub Actions.
+#
+# المرحلة 2: أُضيفت qr_flutter فقط (رمز QR). لم يُتحقق من توافقها هنا (لا شبكة)؛
+# يتحقق منها `flutter pub get` في CI. حزم المراحل اللاحقة (flutter_webrtc ...)
+# تُضاف بعد التحقق من توافقها.
+environment:
+  sdk: ">=3.6.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  qr_flutter: ^4.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/fonts/Cairo-Regular.ttf
+    - assets/fonts/Cairo-Bold.ttf
+
+  fonts:
+    - family: Cairo
+      fonts:
+        - asset: assets/fonts/Cairo-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Cairo-Bold.ttf
+          weight: 700
